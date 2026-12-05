@@ -233,6 +233,66 @@ function overviewFromApi(p = {}) {
   return o
 }
 
+
+
+/* ---------------- Overview locator ---------------- */
+const DEBUG_DETAILS = true // logs the raw /projects/details response so you can see where the overview lives
+const OVERVIEW_GET_PATHS = (id) => [`/projects/firstdetail/${id}`, `/projects/first-detail/${id}`] // fallbacks, 404s are ignored
+
+const OV_KEYS = [
+  'hero_title', 'hero_subtitle', 'hero_description', 'call_button_text', 'call_button_number',
+  'prop_type', 'prop_size', 'prop_units', 'prop_price', 'prop_floors', 'rera_number',
+  'hero_image', 'hero_image_url', 'rera_pdf', 'rera_pdf_url',
+]
+
+// brochureUrl comes from the project itself, so it doesn't count as overview data
+const hasOverviewData = (o) => !!o && Object.keys(o).some((k) => k !== 'brochureUrl')
+
+// object, JSON string, or array (first item) -> plain object
+const asRecord = (v) => (Array.isArray(v) ? asRecord(v[0]) : asObj(v))
+
+// walk the response and return the first object that holds a filled overview field
+function findDeepOverview(node, depth = 0) {
+  if (node == null || depth > 5) return null
+  if (typeof node === 'string') {
+    const t = node.trim()
+    if (t[0] === '{' || t[0] === '[') { try { return findDeepOverview(JSON.parse(t), depth + 1) } catch { return null } }
+    return null
+  }
+  if (Array.isArray(node)) {
+    for (const x of node) { const r = findDeepOverview(x, depth + 1); if (r) return r }
+    return null
+  }
+  if (typeof node === 'object') {
+    if (OV_KEYS.some((k) => node[k])) return node
+    for (const v of Object.values(node)) { const r = findDeepOverview(v, depth + 1); if (r) return r }
+  }
+  return null
+}
+
+// Returns the overview fields (already mapped) from wherever the API put them
+function findOverviewSource(d) {
+  if (!d || typeof d !== 'object') return {}
+
+  // your API: data.detail (singular). The other names are kept as fallbacks.
+  const named = [d.detail, d.details, d.first_detail, d.first_details, d.firstdetail, d.overview]
+  for (const c of named) {
+    const o = asRecord(c)
+    if (o) {
+      const ov = overviewFromApi(o)
+      if (hasOverviewData(ov)) {
+        // top-level values (like hero_subtitle) only fill gaps, `detail` wins
+        return { ...overviewFromApi(d), ...ov }
+      }
+    }
+  }
+
+  const top = overviewFromApi(d)
+  if (hasOverviewData(top)) return top
+  const deep = findDeepOverview(d)
+  return deep ? overviewFromApi(deep) : {}
+}
+
 /* ---------------- Amenities ---------------- */
 const parseList = (v) => {
   if (Array.isArray(v)) return v
@@ -2967,55 +3027,66 @@ export default function ProjectsPage() {
   const flash = (m) => { setToast(m); setTimeout(() => setToast(''), 2200) }
 
   const loadDetails = async (id) => {
-    setLoadingDetails(true)
-    try {
-      const { json } = await apiFetch(`/projects/details/${id}`, { method: 'GET' })
-      const d = json?.data
-      if (!d) return
-      const base = {
-        ...(d.name ? { name: d.name } : {}),
-        navName: d.nav_name || '',
-        status: normStatus(d.status),
-        statusRaw: d.status || '',
-        heroImage: d.desktop_banner_url || abs(d.desktop_banner),
-        heroImageMobile: d.mobile_banner_url || abs(d.mobile_banner),
-        tourThumbnail: d.thumbnail_image_url || abs(d.thumbnail_image),
-      }
+  setLoadingDetails(true)
+  try {
+    const { json } = await apiFetch(`/projects/details/${id}`, { method: 'GET' })
+    const d = json?.data
+    if (!d) return
+    if (DEBUG_DETAILS) console.log('DETAILS GET RAW:', JSON.stringify(json, null, 2))
 
-      // brochure lives on the project itself (`broucher`), sometimes also inside `details`
-      const brochureSrc = hasBrochureKey(d) ? d : hasBrochureKey(d.details) ? d.details : null
-      if (brochureSrc) base.brochureUrl = brochureFromApi(brochureSrc)
-
-      console.log('BANNER DEBUG', {
-        desktop_banner: d.desktop_banner,
-        desktop_banner_url: d.desktop_banner_url,
-        mobile_banner: d.mobile_banner,
-        mobile_banner_url: d.mobile_banner_url,
-        final: base.heroImage,
-        STORAGE_BASE,
-      })
-      const overview = overviewFromApi(d.details || {})
-      // if the details response embeds `countdown`, use it right away
-      const cd = countdownFromApi({ data: d })
-      setForm((f) => {
-        if (!f || String(f.id) !== String(id)) return f
-        // don't overwrite settings edits the user hasn't saved yet
-        const keepSettings = !!f.settingsDirty
-        const { name, navName, status, statusRaw, ...rest } = base
-        return {
-          ...f,
-          ...rest,
-          ...(keepSettings ? {} : { ...(name ? { name } : {}), navName, status, statusRaw }),
-          ...(f.ovDirty ? {} : overview),
-          ...(f.countdownDirty ? {} : cd),
-        }
-      })
-    } catch (err) {
-      setError(err.message || "Couldn't load the saved details. Refresh to try again.")
-    } finally {
-      setLoadingDetails(false)
+    const base = {
+      ...(d.name ? { name: d.name } : {}),
+      navName: d.nav_name || '',
+      status: normStatus(d.status),
+      statusRaw: d.status || '',
+      heroImage: d.desktop_banner_url || abs(d.desktop_banner),
+      heroImageMobile: d.mobile_banner_url || abs(d.mobile_banner),
+      tourThumbnail: d.thumbnail_image_url || abs(d.thumbnail_image),
     }
+
+    // brochure lives on the project itself (`broucher`), sometimes also inside `details`
+    const brochureSrc = hasBrochureKey(d) ? d : hasBrochureKey(d.details) ? d.details : null
+    if (brochureSrc) base.brochureUrl = brochureFromApi(brochureSrc)
+
+    // overview: find it wherever the API put it
+    let overview = findOverviewSource(d)
+
+    // still nothing: try the dedicated overview GET endpoints (404s are ignored)
+    if (!hasOverviewData(overview)) {
+      for (const path of OVERVIEW_GET_PATHS(id)) {
+        try {
+          const r = await apiFetch(path, { method: 'GET' })
+          if (DEBUG_DETAILS) console.log(`OVERVIEW GET RAW (${path}):`, JSON.stringify(r.json, null, 2))
+          const o = findOverviewSource(r.json?.data ?? r.json)
+          if (hasOverviewData(o)) { overview = o; break }
+        } catch { /* endpoint doesn't exist, try the next one */ }
+      }
+    }
+    if (DEBUG_DETAILS) console.log('OVERVIEW PARSED:', overview)
+
+    // brochure is handled above, so keep it out of the overview patch
+    const { brochureUrl: _skip, ...overviewOnly } = overview
+
+    const cd = countdownFromApi({ data: d })
+    setForm((f) => {
+      if (!f || String(f.id) !== String(id)) return f
+      // don't overwrite settings edits the user hasn't saved yet
+      const keepSettings = !!f.settingsDirty
+      const { name, navName, status, statusRaw, ...rest } = base
+      return {
+        ...f,
+        ...rest,
+        ...(keepSettings ? {} : { ...(name ? { name } : {}), navName, status, statusRaw }),
+        ...(f.ovDirty ? {} : overviewOnly),
+        ...(f.countdownDirty ? {} : cd),
+      }
+    })
+  } catch (err) {
+    setError(err.message || "Couldn't load the saved details. Refresh to try again.")
+  } finally {
+    setLoadingDetails(false)
   }
+}
 
   const loadAmenities = async (id, force = false) => {
     try {
