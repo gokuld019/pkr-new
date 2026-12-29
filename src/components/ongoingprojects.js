@@ -52,19 +52,19 @@ const formatPrice = (n) => {
 };
 
 // Lowest offer price across all units -> "₹25.78 Lakhs Onwards*"
+// Uses the API's starting_price; falls back to the lowest unit price
 const getStartingPrice = (project) => {
-  // pricing_header.offer_price_status === "no" -> offer prices are hidden, use the original price
+  const startingPrice = Number(project.starting_price);
+  if (startingPrice > 0) return `${formatPrice(startingPrice)} Onwards*`;
+
   const useOffer = String(project.pricing_header?.offer_price_status || "yes").toLowerCase() !== "no";
   const prices = (project.pricings || [])
     .map((p) => Number((useOffer && p.offer_price) || p.original_price))
     .filter((n) => n > 0);
   if (prices.length) return `${formatPrice(Math.min(...prices))} Onwards*`;
 
-  const perSqft = Number(project.detail?.prop_price);
-  if (perSqft > 0) return `₹${perSqft.toLocaleString("en-IN")} / sq.ft*`;
   return "Price on request";
 };
-
 // "studio, 1, 2" -> "Studio, 1BHK, 2BHK"
 const formatBedrooms = (propType) => {
   if (!propType) return "—";

@@ -242,7 +242,7 @@ export default function AdminLayout({ children }) {
     // 1. Clear localStorage + sessionStorage
     try {
       ['pkr_admin_token', 'pkr_admin_user', 'admin_token', 'token', 'access_token'].forEach((k) => {
-        localStorage.removeItem(k);
+        localStorage.removeItem(k); 
         sessionStorage.removeItem(k);
       });
     } catch {}
